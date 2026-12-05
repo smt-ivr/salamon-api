@@ -25,7 +25,10 @@ import {
 } from './chat.js';
 import { handleChatFile, handleChatFileThumb, handleChatFileLink, handleChatFileGet, handleChatFileCookie } from './chatFiles.js';
 import { handleAdminMaster, handleAdminMasterSave, handleAdminMasterEnd } from './master.js';
-import { handleAdminGroupAddMembers, handleAdminGroupDelete, handleAdminGroupSave, handleAdminGroups, handleAdminGuestBlock, handleGroupDelete, handleGroupEdit, handleGroupFileThumb, handleGroupJoin, handleGroupLeave, handleGroupMessages, handleGroupOpen, handleGroupPin, handleGroupRead, handleGroupSend, handleGroupSendFile, handleGroupTyping, handleGroupsMe, handleInviteAccept, handleInviteInfo, handleModAction, handleModInvites, handleModLog, handleModMembers, handleModSettings, handleGroupFileGet } from './groups.js';
+import { handleGcConfig, handleGcRegister, handleGcLogin, handleGcSalamonLogin, handleGcLogout, handleGcForgot, handleGcReset, handleGcMe, handleGcAccountUpdate, handleGcPasswordChange, handleGcSessions, handleGcLinkSalamon, handleGcAccountDelete, handleGcAdminAccounts, handleGcAdminAccount, handleAdminGcSettings } from './gcAccounts.js';
+import { handleGcGroups, handleGcCreate, handleGcOpen, handleGcMessages, handleGcSend, handleGcSendFile, handleGcFileThumb, handleGcFileLink, handleGcSiteBadge, handleGcEdit, handleGcHistory, handleGcDelete, handleGcRestore, handleGcReact, handleGcPin, handleGcSeen, handleGcRead, handleGcTyping, handleGcSearch, handleGcNotify, handleGcTicket, handleGcJoin, handleGcLeave, handleGcInviteInfo, handleGcInviteAccept, handleGcModMembers, handleGcModAction, handleGcModAdd, handleGcAccountSearch, handleGcModInvites, handleGcModSettings, handleGcModLog, handleAdminGcGroups, handleAdminGcGroupSave, handleAdminGcGroupDelete, handleGcFileGet } from './gcGroups.js';
+import { handleGcSocket } from './gcRealtime.js';
+export { GroupHub } from './gcRealtime.js';
 import { ensureSchema } from './schema.js';
 import { handleAccountSecurity } from './account.js';
 import { handleAdminLogin, handleAdminLoginWithUser, handleAdminMe, handleAdminLogout, handleAdminSessions, handleAdminAccount, handleAdminPresence, isMainAdmin, sessionExpired } from './adminAuth.js';
@@ -40,6 +43,11 @@ export default {
         const url = new URL(request.url);
         const pathname = url.pathname.replace(/\/$/, "");
         const userIp = request.headers.get('cf-connecting-ip') || '0.0.0.0';
+        // חיבור בזמן אמת לצ'אט הקבוצתי: מוחזר כמו שהוא (תשובת WebSocket לא עוברת את העטיפה הרגילה)
+        if (pathname.endsWith('/api/gc/ws')) {
+            await ensureSchema(env).catch(() => {});
+            return handleGcSocket(request, env);
+        }
 
         let tracking = null;
         try {
@@ -160,32 +168,58 @@ export default {
             }
 
             // צ'אט קבוצתי
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/me")) response = await handleGroupsMe(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/open")) response = await handleGroupOpen(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/messages")) response = await handleGroupMessages(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/send")) response = await handleGroupSend(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/send-file")) response = await handleGroupSendFile(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/file-thumb")) response = await handleGroupFileThumb(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/edit")) response = await handleGroupEdit(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/delete")) response = await handleGroupDelete(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/pin")) response = await handleGroupPin(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/read")) response = await handleGroupRead(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/typing")) response = await handleGroupTyping(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/join")) response = await handleGroupJoin(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/leave")) response = await handleGroupLeave(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/invite/info")) response = await handleInviteInfo(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/invite/accept")) response = await handleInviteAccept(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/mod/members")) response = await handleModMembers(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/mod/action")) response = await handleModAction(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/mod/invites")) response = await handleModInvites(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/mod/settings")) response = await handleModSettings(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/groups/mod/log")) response = await handleModLog(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/admin/groups")) response = await handleAdminGroups(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/admin/groups/save")) response = await handleAdminGroupSave(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/admin/groups/delete")) response = await handleAdminGroupDelete(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/admin/groups/add-members")) response = await handleAdminGroupAddMembers(request, env);
-            else if (request.method === "POST" && pathname.endsWith("/api/admin/groups/guest-block")) response = await handleAdminGuestBlock(request, env);
-            else if ((request.method === "GET" || request.method === "HEAD") && pathname.includes("/api/groups/f/")) response = await handleGroupFileGet(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/config")) response = await handleGcConfig(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/auth/register")) response = await handleGcRegister(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/auth/login")) response = await handleGcLogin(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/auth/salamon")) response = await handleGcSalamonLogin(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/auth/logout")) response = await handleGcLogout(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/auth/forgot")) response = await handleGcForgot(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/auth/reset")) response = await handleGcReset(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/me")) response = await handleGcMe(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/account/update")) response = await handleGcAccountUpdate(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/account/password")) response = await handleGcPasswordChange(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/account/sessions")) response = await handleGcSessions(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/account/salamon")) response = await handleGcLinkSalamon(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/account/delete")) response = await handleGcAccountDelete(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/admin/gc/accounts")) response = await handleGcAdminAccounts(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/admin/gc/account")) response = await handleGcAdminAccount(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/admin/gc/settings")) response = await handleAdminGcSettings(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/groups")) response = await handleGcGroups(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/group/create")) response = await handleGcCreate(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/group/open")) response = await handleGcOpen(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/messages")) response = await handleGcMessages(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/send")) response = await handleGcSend(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/send-file")) response = await handleGcSendFile(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/file-thumb")) response = await handleGcFileThumb(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/site-badge")) response = await handleGcSiteBadge(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/file-link")) response = await handleGcFileLink(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/edit")) response = await handleGcEdit(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/history")) response = await handleGcHistory(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/delete")) response = await handleGcDelete(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/restore")) response = await handleGcRestore(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/react")) response = await handleGcReact(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/pin")) response = await handleGcPin(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/seen")) response = await handleGcSeen(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/read")) response = await handleGcRead(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/typing")) response = await handleGcTyping(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/search")) response = await handleGcSearch(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/notify")) response = await handleGcNotify(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/ticket")) response = await handleGcTicket(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/join")) response = await handleGcJoin(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/leave")) response = await handleGcLeave(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/invite/info")) response = await handleGcInviteInfo(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/invite/accept")) response = await handleGcInviteAccept(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/mod/members")) response = await handleGcModMembers(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/mod/action")) response = await handleGcModAction(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/mod/add")) response = await handleGcModAdd(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/mod/search")) response = await handleGcAccountSearch(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/mod/invites")) response = await handleGcModInvites(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/mod/settings")) response = await handleGcModSettings(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/gc/mod/log")) response = await handleGcModLog(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/admin/gc/groups")) response = await handleAdminGcGroups(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/admin/gc/group/save")) response = await handleAdminGcGroupSave(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/admin/gc/group/delete")) response = await handleAdminGcGroupDelete(request, env);
+            else if ((request.method === "GET" || request.method === "HEAD") && pathname.includes("/api/gc/f/")) response = await handleGcFileGet(request, env);
             else if (request.method === "POST" && pathname.endsWith("/api/chat/list")) response = await handleUserGetChat(request, env);
             else if (request.method === "POST" && pathname.endsWith("/api/chat/unread")) response = await handleUserCheckUnread(request, env);
             else if (request.method === "POST" && pathname.endsWith("/api/chat/send")) response = await handleUserSendMessage(request, env, ctx);
