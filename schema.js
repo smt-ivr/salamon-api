@@ -155,6 +155,86 @@ const STATEMENTS = [
     )`,
     `CREATE INDEX IF NOT EXISTS idx_group_log_group ON group_log (group_id, id)`,
 
+    // צ'אט קבוצתי (גרסה 2): חשבונות משלו, חיבורים, קבוצות, חברים, הודעות, היסטוריית עריכות, תגובות, הזמנות ויומן
+    `CREATE TABLE IF NOT EXISTS gc_accounts (
+        id TEXT PRIMARY KEY,
+        username TEXT UNIQUE,
+        email TEXT UNIQUE,
+        display_name TEXT NOT NULL,
+        password_hash TEXT,
+        color TEXT,
+        bio TEXT,
+        linked_phone TEXT UNIQUE,
+        phone TEXT,
+        status TEXT DEFAULT 'active',
+        created_at TEXT,
+        created_by TEXT,
+        last_login_at TEXT,
+        last_seen_at TEXT
+    )`,
+    `CREATE TABLE IF NOT EXISTS gc_sessions (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        remember INTEGER DEFAULT 0,
+        created_at TEXT, last_used_at TEXT, expires_at TEXT,
+        ip TEXT, user_agent TEXT
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_gc_sessions_account ON gc_sessions (account_id)`,
+    `CREATE TABLE IF NOT EXISTS gc_login_attempts (ip TEXT, login TEXT, created_at TEXT)`,
+    `CREATE INDEX IF NOT EXISTS idx_gc_login_attempts ON gc_login_attempts (created_at)`,
+    `CREATE TABLE IF NOT EXISTS gc_resets (account_id TEXT PRIMARY KEY, code_hash TEXT, expires_at TEXT, attempts INTEGER DEFAULT 0, created_at TEXT)`,
+    `CREATE TABLE IF NOT EXISTS gc_groups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        description TEXT DEFAULT '',
+        color TEXT DEFAULT '',
+        settings TEXT DEFAULT '{}',
+        archived INTEGER DEFAULT 0,
+        last_message_id INTEGER DEFAULT 0,
+        created_by TEXT,
+        created_at TEXT,
+        updated_at TEXT
+    )`,
+    `CREATE TABLE IF NOT EXISTS gc_members (
+        group_id INTEGER NOT NULL,
+        member_key TEXT NOT NULL,
+        role TEXT DEFAULT 'member',
+        status TEXT DEFAULT 'active',
+        display_name TEXT,
+        name_locked INTEGER DEFAULT 0,
+        muted_until TEXT, banned_until TEXT, ban_reason TEXT,
+        muted_notify INTEGER DEFAULT 0,
+        joined_at TEXT, added_by TEXT,
+        last_read_id INTEGER DEFAULT 0,
+        last_seen_at TEXT, typing_at TEXT, last_post_at TEXT,
+        PRIMARY KEY (group_id, member_key)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_gc_members_key ON gc_members (member_key)`,
+    `CREATE TABLE IF NOT EXISTS gc_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        group_id INTEGER NOT NULL,
+        sender_key TEXT, sender_name TEXT, sender_role TEXT,
+        text TEXT DEFAULT '',
+        reply_to INTEGER,
+        file_key TEXT, file_name TEXT, file_type TEXT, file_size INTEGER, file_thumb_key TEXT, file_meta TEXT,
+        pinned INTEGER DEFAULT 0,
+        is_deleted INTEGER DEFAULT 0, deleted_by TEXT, deleted_at TEXT, deleted_text TEXT,
+        edited_at TEXT, edit_count INTEGER DEFAULT 0,
+        kind TEXT DEFAULT 'msg',
+        created_at TEXT
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_gc_messages_group ON gc_messages (group_id, id)`,
+    `CREATE TABLE IF NOT EXISTS gc_edits (id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, text TEXT, edited_at TEXT, edited_by TEXT)`,
+    `CREATE INDEX IF NOT EXISTS idx_gc_edits_msg ON gc_edits (message_id)`,
+    `CREATE TABLE IF NOT EXISTS gc_reactions (message_id INTEGER NOT NULL, member_key TEXT NOT NULL, emoji TEXT NOT NULL, created_at TEXT, PRIMARY KEY (message_id, member_key, emoji))`,
+    `CREATE TABLE IF NOT EXISTS gc_hidden (message_id INTEGER NOT NULL, member_key TEXT NOT NULL, created_at TEXT, PRIMARY KEY (message_id, member_key))`,
+    `CREATE TABLE IF NOT EXISTS gc_invites (
+        id TEXT PRIMARY KEY, group_id INTEGER, code TEXT UNIQUE, created_by TEXT, created_at TEXT, expires_at TEXT,
+        max_uses INTEGER, uses INTEGER DEFAULT 0, role TEXT DEFAULT 'member', approval INTEGER DEFAULT 0, revoked INTEGER DEFAULT 0, note TEXT
+    )`,
+    `CREATE TABLE IF NOT EXISTS gc_log (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER, actor TEXT, actor_name TEXT, action TEXT, target TEXT, details TEXT, created_at TEXT)`,
+    `CREATE INDEX IF NOT EXISTS idx_gc_log_group ON gc_log (group_id, id)`,
+
     // יומן התחברויות ופעולות מאסטר (נפרד מהיומן של הלקוח, ורק המנהל הראשי רואה אותו)
     `CREATE TABLE IF NOT EXISTS master_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

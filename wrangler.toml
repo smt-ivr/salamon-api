@@ -17,3 +17,12 @@ crons = ["* * * * *"]
 [[r2_buckets]]
 binding = "FILES"
 bucket_name = "smt"
+
+# צ'אט קבוצתי בזמן אמת: חדר (Durable Object) לכל קבוצה
+[[durable_objects.bindings]]
+name = "GROUP_HUB"
+class_name = "GroupHub"
+
+[[migrations]]
+tag = "gc-v1"
+new_sqlite_classes = ["GroupHub"]
