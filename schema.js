@@ -37,6 +37,19 @@ const STATEMENTS = [
         updated_at TEXT
     )`,
 
+    // העלאות בחלקים שעוד לא הסתיימו
+    `CREATE TABLE IF NOT EXISTS chat_uploads (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        phone TEXT NOT NULL,
+        file_key TEXT NOT NULL,
+        upload_id TEXT NOT NULL,
+        file_name TEXT,
+        file_type TEXT,
+        file_size INTEGER,
+        created_at TEXT
+    )`,
+
     `CREATE TABLE IF NOT EXISTS app_settings (
         key TEXT PRIMARY KEY,
         value TEXT,
@@ -371,6 +384,8 @@ const STATEMENTS = [
 // עמודות שנוספות לטבלאות קיימות. SQLite לא תומך ב-IF NOT EXISTS על עמודות, לכן כל אחת נבדקת בנפרד.
 const COLUMNS = [
     ['chat_messages', 'reply_to', 'INTEGER'],
+    // החרגה ללקוח: גודל קובץ מרבי (MB). ריק = ברירת המחדל מההגדרות
+    ['chat_threads', 'max_file_mb', 'INTEGER'],
     ['chat_messages', 'edited_at', 'TEXT'],
     // מצב הלשונית של הלקוח: active / hidden / offline
     ['user_presence', 'page_state', 'TEXT'],
@@ -456,11 +471,13 @@ export const SETTING_DEFAULTS = {
     super_admin_phone: '',
     // גישה לקבצים בצ'אט: '1' לפי חיבור (עוגייה, קישור קבוע), '0' לפי טוקן (קישור חתום ומוגבל בזמן)
     file_access_cookie: '1',
+    // גודל קובץ מרבי שלקוח יכול לשלוח בצ'אט (MB). אפשר להחריג לקוח מסוים מתוך השיחה
+    chat_user_max_mb: '50',
 };
 
 // הגדרות שהמנהל יכול לערוך ממסך ההגדרות
 export const EDITABLE_SETTINGS = ['notify_admin_enabled', 'notify_idle_minutes', 'notify_cooldown_minutes',
-    'admin_show_presence', 'admin_show_typing', 'admin_show_read_receipts', 'file_access_cookie'];
+    'admin_show_presence', 'admin_show_typing', 'admin_show_read_receipts', 'file_access_cookie', 'chat_user_max_mb'];
 
 export async function getSettings(env) {
     const { results } = await env.DB.prepare("SELECT key, value FROM app_settings").all();

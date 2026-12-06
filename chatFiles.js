@@ -11,7 +11,13 @@ import { authenticateUser } from './auth.js';
 import { isMainAdmin } from './adminAuth.js';
 import { logMaster } from './master.js';
 
-export const MAX_FILE_BYTES = 50 * 1024 * 1024;
+// שליחה רגילה (בבקשה אחת) מוגבלת בקלאודפלייר לכ-100MB. קבצים גדולים יותר עולים בחלקים (ראו startMultipart)
+export const MAX_FILE_BYTES = 95 * 1024 * 1024;
+const MB = 1024 * 1024;
+// התקרה הכללית לקובץ אחד בצ'אט (גם למנהל), וגודל חלק בהעלאה בחלקים
+export const HARD_MAX_MB = 5120;
+export const PART_SIZE = 20 * MB;
+export const DEFAULT_USER_MAX_MB = 50;
 export const MAX_EMAIL_ATTACHMENT = 10 * 1024 * 1024;
 const KEY_PREFIX = 'salamon/chat/';
 const MAX_NAME = 120;
@@ -70,6 +76,44 @@ export async function readUpload(request, env) {
 
 function tooBig() {
     return Response.json({ error: `הקובץ גדול מדי (עד ${MAX_FILE_BYTES / 1024 / 1024}MB)` }, { status: 413 });
+}
+
+export function sizeText(bytes) {
+    return bytes >= 1024 * MB ? `${Math.round(bytes / 1024 / MB * 10) / 10}GB` : `${Math.round(bytes / MB)}MB`;
+}
+export function tooBigFor(max) {
+    return Response.json({ error: `הקובץ גדול מדי (עד ${sizeText(max)})`, maxFileBytes: max }, { status: 413 });
+}
+
+// הגודל המרבי לקובץ מלקוח: ברירת המחדל מההגדרות, או החרגה שהמנהל קבע ללקוח הזה
+export function userMaxFromSettings(settings, thread) {
+    const own = thread && Number(thread.max_file_mb);
+    const def = Number(settings && settings.chat_user_max_mb) || DEFAULT_USER_MAX_MB;
+    return Math.min(HARD_MAX_MB, own > 0 ? own : def) * MB;
+}
+export async function userMaxBytes(env, phone) {
+    const [s, t] = await Promise.all([
+        env.DB.prepare("SELECT value FROM app_settings WHERE key = 'chat_user_max_mb'").first().catch(() => null),
+        env.DB.prepare('SELECT max_file_mb FROM chat_threads WHERE user_phone = ?').bind(phone).first().catch(() => null),
+    ]);
+    return userMaxFromSettings({ chat_user_max_mb: s && s.value }, t);
+}
+export const ADMIN_MAX_BYTES = HARD_MAX_MB * MB;
+
+export function blockedName(name) {
+    return BLOCKED_EXT.test(String(name || ''));
+}
+
+// העלאה בחלקים (R2 multipart): לקבצים גדולים מהמגבלה של בקשה אחת
+export async function startMultipart(env, phone, rawName, rawType) {
+    const name = cleanName(rawName);
+    const type = typeOf(cleanType(rawType), name);
+    const key = `${KEY_PREFIX}${String(phone).replace(/[^\d+]/g, '') || 'unknown'}/${Date.now()}-${crypto.randomUUID()}`;
+    const up = await env.FILES.createMultipartUpload(key, {
+        httpMetadata: { contentType: type },
+        customMetadata: { phone: String(phone), name: encodeURIComponent(name) },
+    });
+    return { key, uploadId: up.uploadId, name, type };
 }
 
 // שמירת הקובץ ב-R2. מחזיר את השדות לשמירה בשורת ההודעה
