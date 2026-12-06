@@ -21,7 +21,8 @@ import {
     handleUserGetChat, handleUserCheckUnread, handleUserSendMessage, handleUserMarkRead, handleUserDeleteMessage, handleUserTyping, handleUserPresence, handleUserEmailLink,
     handleAdminGetConversations, handleAdminGetChat, handleAdminSendMessage, handleAdminMarkRead, handleAdminDeleteMessage as handleAdminDeleteChatMessage, handleAdminRestoreMessage, handleAdminPurgeChat, handleAdminSendCustomEmail,
     handleAdminEditMessage, handleAdminTyping, handleAdminThreadMeta, handleAdminMarkUnread, handleAdminSearchMessages, handleAdminChatSettings, handleAdminChatTestEmail,
-    handleUserSendFile, handleAdminSendFile, handleAdminFileLimits
+    handleUserSendFile, handleAdminSendFile, handleAdminFileLimits,
+    handleChatUploadStart, handleChatUploadPart, handleChatUploadComplete, handleChatUploadAbort
 } from './chat.js';
 import { handleChatFile, handleChatFileThumb, handleChatFileLink, handleChatFileGet, handleChatFileCookie } from './chatFiles.js';
 import { handleAdminMaster, handleAdminMasterSave, handleAdminMasterEnd } from './master.js';
@@ -37,7 +38,7 @@ import { handleAdminNameLocksList, handleAdminNameLocksSave, handleAdminNameLock
 
 export default {
     async fetch(request, env, ctx) {
-        const corsHeaders = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,HEAD,POST,OPTIONS", "Access-Control-Allow-Headers": "Content-Type" };
+        const corsHeaders = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,HEAD,POST,OPTIONS", "Access-Control-Allow-Headers": "Content-Type, X-User-Token, X-Admin-Token" };
         if (request.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
         const url = new URL(request.url);
@@ -224,6 +225,10 @@ export default {
             else if (request.method === "POST" && pathname.endsWith("/api/chat/unread")) response = await handleUserCheckUnread(request, env);
             else if (request.method === "POST" && pathname.endsWith("/api/chat/send")) response = await handleUserSendMessage(request, env, ctx);
             else if (request.method === "POST" && pathname.endsWith("/api/chat/send-file")) response = await handleUserSendFile(request, env, ctx);
+            else if (request.method === "POST" && pathname.endsWith("/api/chat/upload/start")) response = await handleChatUploadStart(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/chat/upload/part")) response = await handleChatUploadPart(request, env);
+            else if (request.method === "POST" && pathname.endsWith("/api/chat/upload/complete")) response = await handleChatUploadComplete(request, env, ctx);
+            else if (request.method === "POST" && pathname.endsWith("/api/chat/upload/abort")) response = await handleChatUploadAbort(request, env);
             else if (request.method === "POST" && pathname.endsWith("/api/chat/file")) response = await handleChatFile(request, env);
             else if (request.method === "POST" && pathname.endsWith("/api/chat/file-link")) response = await handleChatFileLink(request, env);
             else if ((request.method === "GET" || request.method === "HEAD") && pathname.includes("/api/chat/f/")) response = await handleChatFileGet(request, env);

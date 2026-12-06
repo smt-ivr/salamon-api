@@ -11,7 +11,8 @@ import { getSettings, setSettings, EDITABLE_SETTINGS } from './schema.js';
 import { getPresenceMap } from './activity.js';
 import { markAdminActive, maybeNotifyAdmin, canEmailCustomer, sendCustomerMessageEmail, sendTestAdminEmail, getSuperAdminEmail, redeemEmailLink } from './chatNotify.js';
 import { logActivity } from './activity.js';
-import { readUpload, storeFile, storeThumb, removeFiles, fileInfoWithLinks, cookieMode, resetFileModeCache, sessionCookie, withCookies, USER_COOKIE, ADMIN_COOKIE, messagePreview, userFileQuotaExceeded, parseLimits, isLimited, MAX_EMAIL_ATTACHMENT } from './chatFiles.js';
+import { readUpload, storeFile, storeThumb, removeFiles, fileInfoWithLinks, cookieMode, resetFileModeCache, sessionCookie, withCookies, USER_COOKIE, ADMIN_COOKIE, messagePreview, userFileQuotaExceeded, parseLimits, isLimited, MAX_EMAIL_ATTACHMENT,
+    userMaxBytes, userMaxFromSettings, tooBigFor, blockedName, startMultipart, ADMIN_MAX_BYTES, PART_SIZE, HARD_MAX_MB } from './chatFiles.js';
 import { pushChatReply, pushAdminChat } from './push.js';
 
 const MAX_TEXT = 2000;
@@ -96,7 +97,7 @@ export async function handleUserGetChat(request, env) {
     try {
         const [{ rows, hasMore }, thread, settings] = await Promise.all([
             fetchPage(env, user.phone, body.beforeId),
-            env.DB.prepare("SELECT admin_typing_at FROM chat_threads WHERE user_phone = ?").bind(user.phone).first(),
+            env.DB.prepare("SELECT admin_typing_at, max_file_mb FROM chat_threads WHERE user_phone = ?").bind(user.phone).first(),
             getSettings(env),
         ]);
         const replies = await attachReplies(env, rows);
@@ -114,6 +115,7 @@ export async function handleUserGetChat(request, env) {
             success: true, messages, hasMore,
             adminTyping: vis.showTyping && isFresh(thread && thread.admin_typing_at, TYPING_SECONDS),
             admin: vis.admin,
+            maxFileBytes: userMaxFromSettings(settings, thread),
         }), [await cookieMode(env) ? sessionCookie(request, USER_COOKIE, body.userToken) : null]);
     } catch (e) { return Response.json({ error: "שגיאה בשליפת ההודעות" }, { status: 500 }); }
 }
@@ -185,24 +187,153 @@ export async function handleUserSendFile(request, env, ctx) {
     if (text.length > MAX_TEXT) return Response.json({ error: `ההודעה ארוכה מדי (עד ${MAX_TEXT} תווים)` }, { status: 400 });
 
     try {
+        const max = await userMaxBytes(env, user.phone);
+        if (file.size > max) return tooBigFor(max);
         if (await userFileQuotaExceeded(env, user.phone)) return Response.json({ error: "שלחת הרבה קבצים בשעה האחרונה. נסה שוב מאוחר יותר." }, { status: 429 });
-        const replyTo = await validReply(env, form.get('replyTo'), user.phone);
         const f = await storeFile(env, user.phone, file);
-        const th = await storeThumb(env, f.file_key, form).catch(() => ({ file_thumb_key: null, file_meta: null }));
-        const now = getIsraelTimeForDB();
-        const res = await env.DB.prepare(`INSERT INTO chat_messages (user_phone, sender, message_text, created_at, updated_at, reply_to, file_key, file_name, file_type, file_size, file_thumb_key, file_meta)
-            VALUES (?, 'user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-            .bind(user.phone, text, now, now, replyTo, f.file_key, f.file_name, f.file_type, f.file_size, th.file_thumb_key, th.file_meta).run();
-        await upsertThread(env, user.phone, { user_typing_at: null, archived: 0 });
-
-        const notify = Promise.all([
-            maybeNotifyAdmin(env, user.phone).catch(e => console.error('admin notify failed', e)),
-            pushAdminChat(env, user.phone, (text ? text + ' · ' : '') + '📎 ' + (f.file_name || 'קובץ')).catch(e => console.error('admin push failed', e)),
-        ]);
-        if (ctx && ctx.waitUntil) ctx.waitUntil(notify); else await notify;
-
-        return Response.json({ success: true, message: "הקובץ נשלח", id: res.meta && res.meta.last_row_id, createdAt: now });
+        return await saveUserFile(env, ctx, user, f, form, text);
     } catch (e) { console.error('chat file', e); return Response.json({ error: "שגיאה בשליחת הקובץ" }, { status: 500 }); }
+}
+
+// הודעת קובץ מהלקוח (אחרי שהקובץ כבר שמור, בשליחה רגילה או בחלקים)
+async function saveUserFile(env, ctx, user, f, form, text) {
+    const replyTo = await validReply(env, form.get('replyTo'), user.phone);
+    const th = await storeThumb(env, f.file_key, form).catch(() => ({ file_thumb_key: null, file_meta: null }));
+    const now = getIsraelTimeForDB();
+    const res = await env.DB.prepare(`INSERT INTO chat_messages (user_phone, sender, message_text, created_at, updated_at, reply_to, file_key, file_name, file_type, file_size, file_thumb_key, file_meta)
+        VALUES (?, 'user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(user.phone, text, now, now, replyTo, f.file_key, f.file_name, f.file_type, f.file_size, th.file_thumb_key, th.file_meta).run();
+    await upsertThread(env, user.phone, { user_typing_at: null, archived: 0 });
+
+    const notify = Promise.all([
+        maybeNotifyAdmin(env, user.phone).catch(e => console.error('admin notify failed', e)),
+        pushAdminChat(env, user.phone, (text ? text + ' · ' : '') + '📎 ' + (f.file_name || 'קובץ')).catch(e => console.error('admin push failed', e)),
+    ]);
+    if (ctx && ctx.waitUntil) ctx.waitUntil(notify); else await notify;
+
+    return Response.json({ success: true, message: "הקובץ נשלח", id: res.meta && res.meta.last_row_id, createdAt: now });
+}
+
+// ==========================================
+// העלאה בחלקים (קבצים גדולים, עד כמה גיגה)
+// 1. start: בדיקת המגבלה ופתיחת העלאה  2. part: כל חלק בנפרד (20MB)  3. complete: חיבור החלקים ויצירת ההודעה
+// ==========================================
+
+async function uploadActor(env, creds) {
+    if (creds.adminToken) {
+        if (!(await isMainAdmin(env, creds.adminToken))) return { error: sessionExpired() };
+        await markAdminActive(env).catch(() => {});
+        return { admin: true };
+    }
+    const { user, error } = await requireUser(env, { userToken: creds.userToken });
+    if (error) return { error };
+    return { user };
+}
+
+async function uploadRow(env, actor, id) {
+    const row = id ? await env.DB.prepare('SELECT * FROM chat_uploads WHERE id = ?').bind(String(id)).first() : null;
+    if (!row) return null;
+    if (actor.admin ? row.owner !== 'admin' : (row.owner !== 'user' || row.phone !== actor.user.phone)) return null;
+    return row;
+}
+
+export async function handleChatUploadStart(request, env) {
+    const body = await readBody(request);
+    const actor = await uploadActor(env, body);
+    if (actor.error) return actor.error;
+    const size = Math.round(Number(body.size) || 0);
+    const name = String(body.name || 'file');
+    if (size <= 0) return Response.json({ error: "הקובץ ריק" }, { status: 400 });
+    if (blockedName(name)) return Response.json({ error: "לא ניתן לשלוח קבצי הרצה מסוג זה" }, { status: 400 });
+    let phone, max;
+    if (actor.admin) {
+        phone = String(body.targetPhone || '');
+        if (!phone) return Response.json({ error: "חסר טלפון יעד" }, { status: 400 });
+        max = ADMIN_MAX_BYTES;
+    } else {
+        phone = actor.user.phone;
+        max = await userMaxBytes(env, phone);
+        if (await userFileQuotaExceeded(env, phone)) return Response.json({ error: "שלחת הרבה קבצים בשעה האחרונה. נסה שוב מאוחר יותר." }, { status: 429 });
+    }
+    if (size > max) return tooBigFor(max);
+    try {
+        await env.DB.prepare('DELETE FROM chat_uploads WHERE created_at < ?').bind(getFutureIsraelTimeForDB(-2 * 24 * 60)).run().catch(() => {});
+        const up = await startMultipart(env, phone, name, body.type);
+        const id = crypto.randomUUID();
+        await env.DB.prepare('INSERT INTO chat_uploads (id, owner, phone, file_key, upload_id, file_name, file_type, file_size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+            .bind(id, actor.admin ? 'admin' : 'user', phone, up.key, up.uploadId, up.name, up.type, size, getIsraelTimeForDB()).run();
+        return Response.json({ success: true, uploadId: id, partSize: PART_SIZE, parts: Math.ceil(size / PART_SIZE) });
+    } catch (e) { console.error('upload start', e); return Response.json({ error: "לא ניתן להתחיל את ההעלאה" }, { status: 500 }); }
+}
+
+// POST /chat/upload/part?u=<id>&n=<מספר חלק>, גוף הבקשה = הבייטים. החיבור בכותרת X-User-Token או X-Admin-Token
+export async function handleChatUploadPart(request, env) {
+    const url = new URL(request.url);
+    const n = Number(url.searchParams.get('n'));
+    const actor = await uploadActor(env, { userToken: request.headers.get('x-user-token') || '', adminToken: request.headers.get('x-admin-token') || '' });
+    if (actor.error) return actor.error;
+    const row = await uploadRow(env, actor, url.searchParams.get('u'));
+    if (!row) return Response.json({ error: "ההעלאה לא נמצאה. נסה לשלוח שוב." }, { status: 404 });
+    const total = Math.ceil(row.file_size / PART_SIZE);
+    if (!Number.isInteger(n) || n < 1 || n > total) return Response.json({ error: "חלק לא תקין" }, { status: 400 });
+    const expected = n < total ? PART_SIZE : row.file_size - PART_SIZE * (total - 1);
+    const data = await request.arrayBuffer().catch(() => null);
+    if (!data || data.byteLength !== expected) return Response.json({ error: "החלק לא הגיע בשלמותו. נסה שוב." }, { status: 400 });
+    try {
+        const part = await env.FILES.resumeMultipartUpload(row.file_key, row.upload_id).uploadPart(n, data);
+        return Response.json({ success: true, part: { partNumber: part.partNumber, etag: part.etag } });
+    } catch (e) { console.error('upload part', e); return Response.json({ error: "שמירת החלק נכשלה. נסה שוב." }, { status: 500 }); }
+}
+
+// POST /chat/upload/complete (טופס): uploadId, parts (JSON), text, replyTo, meta, thumb, ולמנהל גם הגבלות ומייל
+export async function handleChatUploadComplete(request, env, ctx) {
+    let form;
+    try { form = await request.formData(); } catch (e) { return Response.json({ error: "בקשה לא תקינה" }, { status: 400 }); }
+    const actor = await uploadActor(env, { userToken: form.get('userToken') || '', adminToken: form.get('adminToken') || '' });
+    if (actor.error) return actor.error;
+    const row = await uploadRow(env, actor, form.get('uploadId'));
+    if (!row) return Response.json({ error: "ההעלאה לא נמצאה. נסה לשלוח שוב." }, { status: 404 });
+    const text = cleanText(form.get('text'));
+    if (text.length > MAX_TEXT) return Response.json({ error: `ההודעה ארוכה מדי (עד ${MAX_TEXT} תווים)` }, { status: 400 });
+    let parts;
+    try { parts = JSON.parse(String(form.get('parts') || '[]')); } catch (e) { parts = null; }
+    if (!Array.isArray(parts) || parts.length !== Math.ceil(row.file_size / PART_SIZE)) return Response.json({ error: "חסרים חלקים מהקובץ. נסה לשלוח שוב." }, { status: 400 });
+    parts = parts.map(p => ({ partNumber: Number(p.partNumber), etag: String(p.etag || '') })).sort((a, b) => a.partNumber - b.partNumber);
+
+    let admin = null;
+    if (actor.admin) {
+        const limits = parseLimits(form.get('maxViews'), form.get('expiresMinutes'));
+        const wantEmail = form.get('sendEmail') === '1' || form.get('sendEmail') === 'true';
+        const fileMode = form.get('emailFile') === 'attach' ? 'attach' : 'link';
+        if (wantEmail && fileMode === 'attach') return Response.json({ error: `קובץ מעל ${MAX_EMAIL_ATTACHMENT / 1024 / 1024}MB אי אפשר לצרף למייל. שלח קישור בלבד.` }, { status: 400 });
+        admin = { limits, wantEmail, fileMode };
+    }
+
+    let obj;
+    try { obj = await env.FILES.resumeMultipartUpload(row.file_key, row.upload_id).complete(parts); }
+    catch (e) { console.error('upload complete', e); return Response.json({ error: "חיבור חלקי הקובץ נכשל. נסה לשלוח שוב." }, { status: 400 }); }
+    await env.DB.prepare('DELETE FROM chat_uploads WHERE id = ?').bind(row.id).run();
+    const f = { file_key: row.file_key, file_name: row.file_name, file_type: row.file_type, file_size: obj.size };
+    try {
+        if (!actor.admin) {
+            const max = await userMaxBytes(env, row.phone);
+            if (obj.size > max) { await removeFiles(env, [row.file_key]); return tooBigFor(max); }
+            return await saveUserFile(env, ctx, actor.user, f, form, text);
+        }
+        return await saveAdminFile(env, ctx, row.phone, f, form, text, admin);
+    } catch (e) { console.error('upload save', e); return Response.json({ error: "שגיאה בשליחת הקובץ" }, { status: 500 }); }
+}
+
+export async function handleChatUploadAbort(request, env) {
+    const body = await readBody(request);
+    const actor = await uploadActor(env, body);
+    if (actor.error) return actor.error;
+    const row = await uploadRow(env, actor, body.uploadId);
+    if (row) {
+        try { await env.FILES.resumeMultipartUpload(row.file_key, row.upload_id).abort(); } catch (e) {}
+        await env.DB.prepare('DELETE FROM chat_uploads WHERE id = ?').bind(row.id).run();
+    }
+    return Response.json({ success: true });
 }
 
 async function validReply(env, id, phone) {
@@ -403,7 +534,7 @@ export async function handleAdminGetChat(request, env) {
             success: true, messages, hasMore, userName: userName || 'משתמש לא מזוהה',
             userTyping: isFresh(t.user_typing_at, TYPING_SECONDS),
             presence: { online: !!p.online, status: p.status || 'offline', lastSeenAt: p.lastSeenAt || null, device: p.device || '' },
-            thread: { pinned: t.pinned === 1, archived: t.archived === 1, note: t.note || '', userSeenAt: t.user_seen_at || null, userNotifiedAt: t.user_notified_at || null },
+            thread: { pinned: t.pinned === 1, archived: t.archived === 1, note: t.note || '', userSeenAt: t.user_seen_at || null, userNotifiedAt: t.user_notified_at || null, maxFileMb: t.max_file_mb || null },
             user: user ? { hasAccount: true, email: user.email || '', receiveEmails: user.receive_emails !== 0 } : { hasAccount: false },
         }), [await cookieMode(env) ? sessionCookie(request, ADMIN_COOKIE, body.adminToken) : null]);
     } catch (e) { return Response.json({ error: "שגיאה בשליפת הודעות" }, { status: 500 }); }
@@ -468,20 +599,24 @@ export async function handleAdminSendFile(request, env, ctx) {
     if (wantEmail && fileMode === 'attach' && file.size > MAX_EMAIL_ATTACHMENT) return Response.json({ error: `קובץ מעל ${MAX_EMAIL_ATTACHMENT / 1024 / 1024}MB אי אפשר לצרף למייל. שלח קישור בלבד.` }, { status: 400 });
 
     try {
-        const replyTo = await validReply(env, form.get('replyTo'), phone);
         const f = await storeFile(env, phone, file);
-        const th = await storeThumb(env, f.file_key, form).catch(() => ({ file_thumb_key: null, file_meta: null }));
-        const now = getIsraelTimeForDB();
-        const res = await env.DB.prepare(`INSERT INTO chat_messages (user_phone, sender, message_text, created_at, updated_at, reply_to, file_key, file_name, file_type, file_size, file_max_views, file_views, file_expires_at, file_thumb_key, file_meta)
-            VALUES (?, 'admin', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`)
-            .bind(phone, text, now, now, replyTo, f.file_key, f.file_name, f.file_type, f.file_size, limits.file_max_views, limits.file_expires_at, th.file_thumb_key, th.file_meta).run();
-        await upsertThread(env, phone, { admin_typing_at: null, archived: 0 });
-        const messageId = res.meta && res.meta.last_row_id;
-        const email = await emailIfAsked(env, ctx, phone, messageId, wantEmail, fileMode);
-        const push = pushChatReply(env, phone, text || `📎 ${f.file_name || 'קובץ'}`);
-        if (ctx && ctx.waitUntil) ctx.waitUntil(push); else await push;
-        return Response.json({ success: true, message: "הקובץ נשלח", id: messageId, email });
+        return await saveAdminFile(env, ctx, phone, f, form, text, { limits, wantEmail, fileMode });
     } catch (e) { console.error('chat file', e); return Response.json({ error: "שגיאה בשליחת הקובץ" }, { status: 500 }); }
+}
+
+async function saveAdminFile(env, ctx, phone, f, form, text, { limits, wantEmail, fileMode }) {
+    const replyTo = await validReply(env, form.get('replyTo'), phone);
+    const th = await storeThumb(env, f.file_key, form).catch(() => ({ file_thumb_key: null, file_meta: null }));
+    const now = getIsraelTimeForDB();
+    const res = await env.DB.prepare(`INSERT INTO chat_messages (user_phone, sender, message_text, created_at, updated_at, reply_to, file_key, file_name, file_type, file_size, file_max_views, file_views, file_expires_at, file_thumb_key, file_meta)
+        VALUES (?, 'admin', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`)
+        .bind(phone, text, now, now, replyTo, f.file_key, f.file_name, f.file_type, f.file_size, limits.file_max_views, limits.file_expires_at, th.file_thumb_key, th.file_meta).run();
+    await upsertThread(env, phone, { admin_typing_at: null, archived: 0 });
+    const messageId = res.meta && res.meta.last_row_id;
+    const email = await emailIfAsked(env, ctx, phone, messageId, wantEmail, fileMode);
+    const push = pushChatReply(env, phone, text || `📎 ${f.file_name || 'קובץ'}`);
+    if (ctx && ctx.waitUntil) ctx.waitUntil(push); else await push;
+    return Response.json({ success: true, message: "הקובץ נשלח", id: messageId, email });
 }
 
 export async function handleAdminEditMessage(request, env) {
@@ -517,6 +652,11 @@ export async function handleAdminThreadMeta(request, env) {
     if (body.pinned !== undefined) fields.pinned = body.pinned ? 1 : 0;
     if (body.archived !== undefined) fields.archived = body.archived ? 1 : 0;
     if (body.note !== undefined) fields.note = String(body.note || '').slice(0, 1000);
+    // החרגה ללקוח הזה: גודל קובץ מרבי ב-MB (ריק = ברירת המחדל)
+    if (body.maxFileMb !== undefined) {
+        const mb = Math.round(Number(body.maxFileMb));
+        fields.max_file_mb = body.maxFileMb === null || body.maxFileMb === '' || !(mb > 0) ? null : Math.min(HARD_MAX_MB, mb);
+    }
     if (!Object.keys(fields).length) return Response.json({ error: "לא נשלחו שינויים" }, { status: 400 });
     await upsertThread(env, String(body.targetPhone), fields);
     return Response.json({ success: true });
@@ -586,6 +726,7 @@ export async function handleAdminChatSettings(request, env) {
         const clamp = (v, min, max) => String(Math.min(max, Math.max(min, Math.round(Number(v) || min))));
         if (input.notify_idle_minutes !== undefined) values.notify_idle_minutes = clamp(input.notify_idle_minutes, 1, 240);
         if (input.notify_cooldown_minutes !== undefined) values.notify_cooldown_minutes = clamp(input.notify_cooldown_minutes, 1, 1440);
+        if (input.chat_user_max_mb !== undefined) values.chat_user_max_mb = clamp(input.chat_user_max_mb, 1, HARD_MAX_MB);
         for (const k of ['admin_show_presence', 'admin_show_typing', 'admin_show_read_receipts', 'file_access_cookie']) {
             if (input[k] !== undefined) values[k] = input[k] ? '1' : '0';
         }
@@ -599,6 +740,7 @@ export async function handleAdminChatSettings(request, env) {
     // ההתראות נשלחות למייל של חשבון מנהל-העל
     out.notify_recipient = await getSuperAdminEmail(env) || '';
     out.super_admin_set = !!s.super_admin_phone;
+    out.hard_max_mb = HARD_MAX_MB;
     return Response.json({ success: true, settings: out });
 }
 
