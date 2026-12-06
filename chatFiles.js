@@ -11,7 +11,7 @@ import { authenticateUser } from './auth.js';
 import { isMainAdmin } from './adminAuth.js';
 import { logMaster } from './master.js';
 
-export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const MAX_EMAIL_ATTACHMENT = 10 * 1024 * 1024;
 const KEY_PREFIX = 'salamon/chat/';
 const MAX_NAME = 120;
