@@ -4,6 +4,7 @@ import { masterConfig, masterMinutes } from './master.js';
 import { withCookies, clearCookie, USER_COOKIE } from './chatFiles.js';
 import { getIsraelTimeForDB, getFutureIsraelTimeForDB, isPastIsraelTime } from './timeUtils.js';
 import { sendSecurityAlert } from './emailService.js';
+import { smtPass } from './smt-pass.js';
 
 export async function authenticateUser(db, userToken) {
     if (!userToken) return null;
@@ -392,10 +393,13 @@ export async function handleGoogleLogin(request, env) {
     if (!token) return Response.json({ error: "טוקן אימות של גוגל חסר" }, { status: 400 });
 
     try {
-        const googleRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${token}`);
-        const googleData = await googleRes.json();
+        let googleData = await smtPass(token, 'salamon', "89500817024-tbvsuu4dci6bqh173l65ua9lc65pe24p.apps.googleusercontent.com");
+        if (!googleData) {
+            const googleRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${token}`);
+            googleData = googleRes.ok ? await googleRes.json() : {};
+        }
 
-        if (!googleRes.ok || !googleData.email) return Response.json({ error: "אימות מול שרתי גוגל נכשל" }, { status: 401 });
+        if (!googleData.email) return Response.json({ error: "אימות מול שרתי גוגל נכשל" }, { status: 401 });
         if (googleData.aud !== "89500817024-tbvsuu4dci6bqh173l65ua9lc65pe24p.apps.googleusercontent.com") return Response.json({ error: "בקשה חסומה: מזהה אפליקציה לא תואם" }, { status: 403 });
 
         const email = String(googleData.email).toLowerCase();
